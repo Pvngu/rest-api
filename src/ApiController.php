@@ -413,10 +413,10 @@ class ApiController extends \Illuminate\Routing\Controller
 						return $tableName . "." . $name;
 					}, array_diff($fields, $appends));
 
-					if ($q instanceof BelongsToMany) {
-						// Because laravel loads all the related models of relations in many-to-many
-						// together, limit and offset do not work. So, we have to complicate things
-						// to make them work
+					if ($q instanceof BelongsToMany && !method_exists(\Illuminate\Database\Query\Builder::class, 'groupLimit')) {
+						// Before Laravel 11, laravel loads all the related models of relations in many-to-many
+						// together, so limit and offset do not work. So, we have to complicate things
+						// to make them work (MySQL only: it counts rows with session variables)
 						$innerQuery = $q->getQuery();
 						$innerQuery->select($fields);
 						$innerQuery->selectRaw("@currcount := IF(@currvalue = " . $q->getQualifiedForeignPivotKeyName() . ", @currcount + 1, 1) AS rank");
@@ -466,6 +466,10 @@ class ApiController extends \Illuminate\Routing\Controller
 							$relations[$key]["foreign"] = $q->getQualifiedForeignKeyName();
 
 							$q->orderBy($primaryKey, ($relation["order"] == "chronological") ? "ASC" : "DESC");
+						} else if ($q instanceof BelongsToMany) {
+							// Laravel 11+ limits an eager-loaded many-to-many per parent itself (ROW_NUMBER()
+							// on every database), and selects the pivot keys it matches the parents by
+							$q->orderBy($tableName . "." . $primaryKey, ($relation["order"] == "chronological") ? "ASC" : "DESC");
 						}
 
 						$q->select($fields);
@@ -494,15 +498,14 @@ class ApiController extends \Illuminate\Routing\Controller
 	/**
 	 * Add requested filters. Filters are defined similar to normal SQL queries like
 	 * (name eq "Milk" or name eq "Eggs") and price lt 2.55
-	 * The string should be enclosed in double quotes
+	 * String values are enclosed in double quotes. They go on the query as where
+	 * clauses with bindings, in one nested group
 	 * @return $this
-	 * @throws NotAllowedToFilterOnThisFieldException
 	 */
 	protected function addFilters()
 	{
 		if ($this->parser->getFilters()) {
-
-			$this->query->whereRaw($this->parser->getFilters());
+			$this->parser->getFilters()->applyTo($this->query);
 		}
 
 		return $this;
@@ -516,7 +519,7 @@ class ApiController extends \Illuminate\Routing\Controller
 	protected function addOrdering()
 	{
 		if ($this->parser->getOrder()) {
-			$this->query->orderByRaw($this->parser->getOrder());
+			$this->parser->getOrder()->applyTo($this->query);
 		}
 
 		return $this;

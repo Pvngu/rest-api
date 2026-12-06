@@ -3,3 +3,5 @@ laravel/
 .history/
 .Ds_Store
 vendor/
+.phpunit.result.cache
+.phpunit.cache/

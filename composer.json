@@ -10,6 +10,16 @@
         "psr-4": {
             "Laravue2\\RestAPI\\": "src"
         }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Laravue2\\RestAPI\\Tests\\": "tests"
+        }
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^11.5|^12.0"
+    },
+    "scripts": {
+        "test": "phpunit"
     }
 }
-

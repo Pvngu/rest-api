@@ -7,6 +7,8 @@ use Laravue2\RestAPI\Exceptions\Parse\InvalidFilterDefinitionException;
 use Laravue2\RestAPI\Exceptions\Parse\InvalidOrderingDefinitionException;
 use Laravue2\RestAPI\Exceptions\Parse\MaxLimitException;
 use Laravue2\RestAPI\Exceptions\Parse\NotAllowedToFilterOnThisFieldException;
+use Laravue2\RestAPI\Query\FilterExpression;
+use Laravue2\RestAPI\Query\OrderExpression;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
@@ -27,16 +29,22 @@ class RequestParser
 
 	/**
 	 * Checks if filters are correctly specified
+	 *
+	 * @deprecated filters are parsed by Query\FilterExpression
 	 */
 	const FILTER_REGEX = "/(\\((?:[\\s]*(?:and|or)?[\\s]*[\\w\\.]+[\\s]+(?:eq|ne|gt|ge|lt|le|lk|in)[\\s]+(?:\\\"(?:[^\\\"\\\\]|\\\\.)*\\\"|\\d+(,\\d+)*(\\.\\d+(e\\d+)?)?|null|\\([\\s\\w\\d\\,\\\"\\-\\.]*\\))[\\s]*|(?R))*\\))/i";
 
 	/**
 	 * Extracts filter parts
+	 *
+	 * @deprecated filters are parsed by Query\FilterExpression
 	 */
 	const FILTER_PARTS_REGEX = "/([\\w\\.]+)[\\s]+(eq|ne|gt|ge|lt|le|lk|in)[\\s]+(\"(?:[^\"\\\\]|\\\\.)*\"|\\d+(?:,\\d+)*(?:\\.\\d+(?:e\\d+)?)?|null|\\([\\s\\w\\d\\,\\\"\\-\\.]*\\))/i";
 
 	/**
 	 * Checks if ordering is specified correctly
+	 *
+	 * @deprecated ordering is parsed by Query\OrderExpression
 	 */
 	const ORDER_FILTER = "/[\\s]*([\\w\\.]+)(?:[\\s](?!,))*(asc|desc|)/i";
 
@@ -97,16 +105,16 @@ class RequestParser
 	private $offset = 0;
 
 	/**
-	 * Ordering string
+	 * Ordering to be applied
 	 *
-	 * @var int
+	 * @var OrderExpression|null
 	 */
 	private $order = null;
 
 	/**
 	 * Filters to be applied
 	 *
-	 * @var string
+	 * @var FilterExpression|null
 	 */
 	private $filters = null;
 
@@ -174,7 +182,7 @@ class RequestParser
 	}
 
 	/**
-	 * @return int
+	 * @return OrderExpression|null the parsed `order=`; apply it with applyTo($query)
 	 */
 	public function getOrder()
 	{
@@ -182,7 +190,7 @@ class RequestParser
 	}
 
 	/**
-	 * @return string
+	 * @return FilterExpression|null the parsed `filters=`; apply it with applyTo($query)
 	 */
 	public function getFilters()
 	{
@@ -263,142 +271,59 @@ class RequestParser
 
 	protected function extractFilters()
 	{
+		$this->filters = null;
+
 		if (request()->filters) {
+			if (!is_string(request()->filters)) {
+				throw new InvalidFilterDefinitionException();
+			}
 
 			$filters = "(" . request()->filters . ")";
 
-			// Hasable
+			// Hashable: each listed hashid is swapped for its id wherever it appears
 			if (request()->hashable) {
-				$hashableArray = explode(',', trim(request()->hashable, ','));
+				if (!is_string(request()->hashable)) {
+					throw new InvalidFilterDefinitionException();
+				}
 
-				if (count($hashableArray) > 0) {
-					foreach ($hashableArray as $hashCode) {
-						$convertedId = Hashids::decode($hashCode);
-						$hsahToId = $convertedId[0];
+				foreach (explode(',', trim(request()->hashable, ',')) as $hashCode) {
+					$convertedId = Hashids::decode($hashCode);
 
-						$filters = str_replace($hashCode, $hsahToId, $filters);
+					if (count($convertedId) === 0) {
+						throw new InvalidFilterDefinitionException();
 					}
+
+					$filters = str_replace($hashCode, $convertedId[0], $filters);
 				}
 			}
 
-			if (preg_match(RequestParser::FILTER_REGEX, $filters) === 1) {
+			$expression = FilterExpression::parse($filters);
 
-				preg_match_all(RequestParser::FILTER_PARTS_REGEX, $filters, $parts);
+			$filterable = call_user_func($this->model . "::getFilterableFields");
 
-				$filterable = call_user_func($this->model . "::getFilterableFields");
-
-				foreach ($parts[1] as $column) {
-					if (!in_array($column, $filterable)) {
-						throw new NotAllowedToFilterOnThisFieldException("Applying filter on field \"" . $column . "\" is not allowed");
-					}
+			foreach ($expression->columns() as $column) {
+				if (!in_array($column, $filterable)) {
+					throw new NotAllowedToFilterOnThisFieldException("Applying filter on field \"" . $column . "\" is not allowed");
 				}
-
-
-
-				// Process filters using callback to handle quoting and decoding
-				$where = preg_replace_callback(RequestParser::FILTER_PARTS_REGEX, function ($matches) {
-					$column = $matches[1];
-					$operator = strtolower($matches[2]);
-					$value = $matches[3];
-
-					// Prefix column with table name if not already prefixed and add backticks
-					if (strpos($column, '.') === false) {
-						$column = "`" . $column . "`";
-					} else {
-						$columnParts = explode('.', $column);
-						$column = "`" . $columnParts[0] . "`.`" . $columnParts[1] . "`";
-					}
-
-					// Convert operator
-					$opMap = [
-						'eq' => '=', 'ne' => '!=', 'gt' => '>', 'ge' => '>=', 'lt' => '<', 'le' => '<=', 'lk' => 'LIKE', 'in' => 'IN'
-					];
-					$sqlOp = $opMap[$operator] ?? $operator;
-
-					// Process values
-					if ($operator === 'in') {
-						$value = trim($value, '()');
-						$vals = explode(',', $value);
-						$processedVals = [];
-						foreach ($vals as $v) {
-							$v = trim($v);
-							$unquotedV = trim($v, '"\'');
-
-							if (strtolower($unquotedV) === 'null') {
-								$processedVals[] = 'NULL';
-								continue;
-							}
-
-							// Decode if hashid
-							$decoded = Hashids::decode($unquotedV);
-							if (count($decoded) > 0) {
-								$processedVals[] = $decoded[0];
-							} else if (is_numeric($unquotedV)) {
-								$processedVals[] = $unquotedV;
-							} else {
-								// If not numeric and not a hashid, it must be a string.
-								// If it was already quoted, keep it. If not, quote it.
-								if (strpos($v, '"') === 0 || strpos($v, "'") === 0) {
-									$processedVals[] = $v;
-								} else {
-									$processedVals[] = "'" . $v . "'";
-								}
-							}
-						}
-						$value = "(" . implode(', ', $processedVals) . ")";
-					} else {
-						// Handle null
-						if (strtolower($value) === 'null') {
-							if ($operator === 'eq') return $column . " IS NULL";
-							if ($operator === 'ne') return $column . " IS NOT NULL";
-							$value = 'NULL';
-						} else {
-							$unquotedV = trim($value, '"\'');
-							// Decode if hashid
-							$decoded = Hashids::decode($unquotedV);
-							if (count($decoded) > 0) {
-								$value = $decoded[0];
-							} else if (!is_numeric($unquotedV) && strpos($value, '"') !== 0 && strpos($value, "'") !== 0) {
-								// Quote unquoted strings
-								$value = "'" . $value . "'";
-							}
-						}
-					}
-
-					return $column . " " . $sqlOp . " " . $value;
-				}, $filters);
-
-				$this->filters = $where;
-			} else {
-				throw new InvalidFilterDefinitionException();
 			}
+
+			// A hashid compared with an id column stands for its id
+			$expression->decodeIds(function ($value) {
+				$decoded = Hashids::decode($value);
+
+				return count($decoded) > 0 ? $decoded[0] : null;
+			});
+
+			$this->filters = $expression;
 		}
 	}
 
 	protected function extractOrdering()
 	{
+		$this->order = null;
+
 		if (request()->order) {
-			if (preg_match(RequestParser::ORDER_FILTER, request()->order) === 1) {
-				$order = request()->order;
-
-
-				// eg :  user.name asc, year desc, age,month
-				$order = preg_replace(
-					[
-						"/[\\s]*([\\w]+)\\.([\\w]+)(?:[\\s](?!,))*(asc|desc|)/",
-						"/[\\s]*([\\w`\\.]+)(?:[\\s](?!,))*(asc|desc|)/",
-					],
-					[
-						"$1`.`$2 $3", // Result: user`.`name asc, year desc, age,month
-						"`$1` $2", // Result: `user`.`name` asc, `year` desc, `age`,`month`
-					],
-					$order
-				);
-
-				$this->order = $order;
-			} else {
-				throw new InvalidOrderingDefinitionException();
-			}
+			$this->order = OrderExpression::parse(request()->order);
 		}
 	}
 

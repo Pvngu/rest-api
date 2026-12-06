@@ -143,6 +143,7 @@ You can control the pagination and ordering of a `HasMany` or `BelongsToMany` re
 ```http
 GET /api/v1/suppliers?fields=id,name,supplied_products.limit(5).offset(0).order(chronological){id,name}
 ```
+On Laravel 11 and later the limit applies to each parent record, on every database (Laravel's own eager-load limits).
 
 ---
 
@@ -159,16 +160,20 @@ Construct complex search queries using the `filters` URL parameter.
 * `lk` (Like): `name lk "%phone%"`
 * `in` (In array): `status in (enabled,pending)` or `id in (M6q8Pvqz,AdWNDqgV)`
 
+**Values:** a string in double quotes (escape `"` and `\` with a backslash), a number, or `null` (`eq null` is `IS NULL`, `ne null` is `IS NOT NULL`). An `in` list also takes bare words. Keywords are case-insensitive.
+
 **Complex Logical Grouping:**
-Combine conditions using `and`, `or`, and parenthesis `()` to dictate operational precedence:
+Combine conditions using `and`, `or`, and parenthesis `()` to dictate operational precedence (`and` binds tighter than `or`, as in SQL):
 ```http
 GET /api/v1/products?filters=(status eq "enabled" or status eq "pending") and price lt 100
 ```
 
+The filter is parsed and added to the query as `where` clauses with bindings, inside one nested group, so it works the same on MySQL, MariaDB, PostgreSQL, SQLite and SQL Server, and no part of it reaches the SQL as text. Every term must be joined to the next by `and` or `or`; anything else answers *Filter defined incorrectly*. A column must be in the model's filterable fields.
+
 ---
 
 ### C. Ordering Results (`order`)
-Use the `order` parameter followed by the target column name and direction (`asc` or `desc`):
+Use the `order` parameter followed by the target column name and direction (`asc` or `desc`, ascending when left out). Columns may be table-qualified (`products.name`); they are quoted the way the database expects:
 ```http
 GET /api/v1/products?order=price desc,name asc
 ```
@@ -273,8 +278,30 @@ class ProductController extends ApiController
 The package integrates `Vinkla\Hashids` to prevent database auto-increment ID exposure in the API layer:
 
 1. **CRUD Resource Routes**: The controller automatically decodes incoming `{id}` hashids before querying records in `show`, `update`, and `destroy` endpoints.
-2. **Hashable Filter Fields (`hashable`)**: If you filter on primary keys or foreign keys, specify the column names in the `hashable` parameter. The parser decodes these hashids to their numeric database counterparts automatically before executing queries:
+2. **Hashids in Filters**: a hashid compared with an id column (`id`, or a column ending in `_id`) with `eq`, `ne` or `in` is decoded to its integer ID automatically:
    ```http
-   GET /api/v1/products?filters=category_id eq "M6q8Pvqz"&hashable=category_id
+   GET /api/v1/products?filters=category_id eq "M6q8Pvqz"
    ```
-   *(The query parser will decode `M6q8Pvqz` to the integer ID to build the SQL query).*
+   The `hashable` parameter lists hashids (comma-separated) to swap for their IDs anywhere in the filter, for other columns. A hashid in it that doesn't decode answers *Filter defined incorrectly*:
+   ```http
+   GET /api/v1/products?filters=owner eq "M6q8Pvqz"&hashable=M6q8Pvqz
+   ```
+
+---
+
+## 🧪 Testing
+
+```bash
+composer install
+composer test
+```
+
+---
+
+## ⬆️ Upgrading to 13.1
+
+* `filters=` and `order=` are applied with the query builder instead of `whereRaw()` / `orderByRaw()`, so they work on PostgreSQL, SQLite and SQL Server as well as MySQL.
+* `RequestParser::getFilters()` returns a `Query\FilterExpression` and `getOrder()` a `Query\OrderExpression` (or null), not SQL strings: put them on a query with `applyTo($query)`.
+* Filters are checked as a whole. Values that MySQL used to receive as text are refused: terms not joined by `and`/`or`, a leading or trailing `and`/`or`, empty groups, comma-separated numbers, single-quoted strings.
+* Hashids in filters are decoded automatically only for id columns (`id`, `*_id`); 13.0.1–13.0.3 decoded any value that happened to decode.
+* An eager-loaded `ExtendedRelations\BelongsToMany` uses Laravel's own per-parent limit on Laravel 11+, ordered by the related key.
