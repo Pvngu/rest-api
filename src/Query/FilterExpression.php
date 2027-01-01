@@ -9,8 +9,9 @@ use Laravue2\RestAPI\Exceptions\Parse\InvalidFilterDefinitionException;
  * Laravel supports, and no part of the value reaches the SQL as text.
  *
  * Terms (`column op value`) are joined by `and`/`or`, with parentheses for groups; `and` binds tighter than `or`, as in
- * SQL. The operators are eq, ne, gt, ge, lt, le, lk (LIKE) and in. A value is a double-quoted string (backslash
- * escapes), a number or null; `in` takes a parenthesised list of those or of bare words (`enabled`, a hashid):
+ * SQL. The operators are eq, ne, gt, ge, lt, le, lk (LIKE, ignoring case) and in. A value is a double-quoted string
+ * (backslash escapes), a number or null; `in` takes a parenthesised list of those or of bare words (`enabled`, a
+ * hashid):
  *
  *     status eq "active" and (name lk "%ana%" or email lk "%ana%") and category_id in (3, 7)
  */
@@ -320,6 +321,13 @@ class FilterExpression
 				// Any other comparison with NULL is never true
 				$query->whereRaw('1 = 0', [], $boolean);
 			}
+
+			return;
+		}
+
+		// LIKE minds the case on Postgres only. Laravel 11+ has whereLike(), which uses ILIKE there
+		if ($term['op'] === 'lk' && method_exists(\Illuminate\Database\Query\Builder::class, 'whereLike')) {
+			$query->whereLike($column, $term['value'], false, $boolean);
 
 			return;
 		}

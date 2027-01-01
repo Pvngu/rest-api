@@ -21,7 +21,7 @@ class FilterExpressionTest extends TestCase
     {
         return [
             'mysql' => ['mysql', 'select * from `rooms` where (`status` = ? and (`name` like ? or `floor` like ?))'],
-            'pgsql' => ['pgsql', 'select * from "rooms" where ("status" = ? and ("name"::text like ? or "floor"::text like ?))'],
+            'pgsql' => ['pgsql', 'select * from "rooms" where ("status" = ? and ("name"::text ilike ? or "floor"::text ilike ?))'],
             'sqlite' => ['sqlite', 'select * from "rooms" where ("status" = ? and ("name" like ? or "floor" like ?))'],
         ];
     }
@@ -40,7 +40,7 @@ class FilterExpressionTest extends TestCase
         $query = $this->filtered('(a eq 1 and b ne 2 and c gt 3 and d ge 4 and e lt 5 and f le 6.5 and g lk "x%")');
 
         $this->assertSame(
-            'select * from "rooms" where ("a" = ? and "b" != ? and "c" > ? and "d" >= ? and "e" < ? and "f" <= ? and "g"::text like ?)',
+            'select * from "rooms" where ("a" = ? and "b" != ? and "c" > ? and "d" >= ? and "e" < ? and "f" <= ? and "g"::text ilike ?)',
             $query->toSql()
         );
         $this->assertSame(['1', '2', '3', '4', '5', '6.5', 'x%'], $query->getBindings());
@@ -93,7 +93,7 @@ class FilterExpressionTest extends TestCase
     {
         $query = $this->filtered('(a EQ "x" AND b In (1) OR c Lk "y")');
 
-        $this->assertSame('select * from "rooms" where ("a" = ? and "b" in (?) or "c"::text like ?)', $query->toSql());
+        $this->assertSame('select * from "rooms" where ("a" = ? and "b" in (?) or "c"::text ilike ?)', $query->toSql());
     }
 
     public function test_a_column_named_like_a_join_word_is_a_column(): void

@@ -157,7 +157,7 @@ Construct complex search queries using the `filters` URL parameter.
 * `ge` (Greater or Equal / `>=`): `price ge 100`
 * `lt` (Less Than / `<`): `price lt 50`
 * `le` (Less or Equal / `<=`): `price le 50`
-* `lk` (Like): `name lk "%phone%"`
+* `lk` (Like, ignoring upper and lower case): `name lk "%phone%"`
 * `in` (In array): `status in (enabled,pending)` or `id in (M6q8Pvqz,AdWNDqgV)`
 
 **Values:** a string in double quotes (escape `"` and `\` with a backslash), a number, or `null` (`eq null` is `IS NULL`, `ne null` is `IS NOT NULL`). An `in` list also takes bare words. Keywords are case-insensitive.
